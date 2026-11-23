@@ -1,5 +1,5 @@
 """Graders: Arabic-aware text normalization, CER/WER, table extraction metrics (with header analysis),
-loop / degeneration detection, and one per-item score in [0, 1] per task.
+short-answer accuracy, loop / degeneration detection, and one per-item score in [0, 1] per task.
 
 Everything here is deterministic and model-free. The SAME functions grade the agent's practice
 feedback and the private evaluation, so the agent is optimizing exactly the metric reported.
@@ -334,10 +334,182 @@ def table_metrics(pred_text: str, ref_text: str, norm_opts: dict | None = None) 
 
 
 # --------------------------------------------------------------------------------------------
+# Short-answer metric (math / chart QA such as DynaMath): find the final answer, compare by type
+# --------------------------------------------------------------------------------------------
+DEFAULT_ANSWER = {"rel_tol": 0.01, "abs_tol": 0.001}
+
+_NUM = r"[-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:[eE][-+]?\d+)?|[-+]?\.\d+"
+_NUM_RE = re.compile(_NUM)
+_ANS_LINE = re.compile(r"(?:final\s+answer|answer)\s*(?:is\s*:?|=|:|：)\s*(.+)", re.I)
+_MC_RE = re.compile(r"(?<![A-Za-z])\(?([A-H])\)?(?![A-Za-z])")
+
+
+def _boxed(t: str) -> str | None:
+    """Content of the last \boxed{...} (nested braces allowed)."""
+    i = t.rfind("\\boxed")
+    if i < 0:
+        return None
+    j = t.find("{", i)
+    if j < 0:
+        return None
+    depth, k = 0, j
+    while k < len(t):
+        if t[k] == "{":
+            depth += 1
+        elif t[k] == "}":
+            depth -= 1
+            if depth == 0:
+                return t[j + 1:k].strip()
+        k += 1
+    return t[j + 1:].strip()
+
+
+def extract_answer(text: str) -> tuple[str | None, str]:
+    """(answer, how): the last \boxed{}, else the last 'answer is / answer:' line, else the last line."""
+    t = clean_output(text)
+    b = _boxed(t)
+    if b is not None:
+        return b, "boxed"
+    hits = [m.group(1).strip() for m in _ANS_LINE.finditer(t)]
+    if hits:
+        return hits[-1].split("\n")[0].strip(), "answer_line"
+    lines = [x.strip() for x in t.splitlines() if x.strip()]
+    return (lines[-1], "last_line") if lines else (None, "none")
+
+
+def _strip_math(s: str) -> str:
+    s = s.strip().strip("$").strip()
+    s = re.sub(r"\\(?:text|mathrm|textbf|mathbf)\{([^{}]*)\}", r"\1", s)
+    s = re.sub(r"\\[dt]?frac\{([^{}]*)\}\{([^{}]*)\}", r"(\1)/(\2)", s)
+    s = re.sub(r"\\sqrt\{([^{}]*)\}", r"sqrt(\1)", s)
+    s = s.replace("\\pi", "pi").replace("π", "pi").replace("\\cdot", "*").replace("\\times", "*").replace("×", "*")
+    s = s.replace("^\\circ", "").replace("^{\\circ}", "").replace("°", "").replace("\\%", "%").replace("\\,", "")
+    s = s.replace("\\left", "").replace("\\right", "").replace("{", "(").replace("}", ")")
+    return s.strip().rstrip(".")
+
+
+def _safe_eval(expr: str) -> float | None:
+    """Evaluate a small arithmetic expression (numbers, + - * / ^, parentheses, pi, sqrt). No names otherwise."""
+    import ast
+    import math
+    e = expr.replace("^", "**").replace(",", "")
+    e = re.sub(r"(\d)\s*(pi|sqrt|\()", r"\1*\2", e)     # 2pi, 3sqrt(2), 2(3)
+    e = re.sub(r"(\))\s*(\d|pi|sqrt|\()", r"\1*\2", e)
+    try:
+        tree = ast.parse(e, mode="eval")
+    except Exception:
+        return None
+
+    def ev(n):
+        if isinstance(n, ast.Expression):
+            return ev(n.body)
+        if isinstance(n, ast.Constant) and isinstance(n.value, (int, float)):
+            return float(n.value)
+        if isinstance(n, ast.Name) and n.id == "pi":
+            return math.pi
+        if isinstance(n, ast.UnaryOp) and isinstance(n.op, (ast.UAdd, ast.USub)):
+            v = ev(n.operand)
+            return v if isinstance(n.op, ast.UAdd) else -v
+        if isinstance(n, ast.BinOp) and isinstance(n.op, (ast.Add, ast.Sub, ast.Mult, ast.Div, ast.Pow)):
+            a, b = ev(n.left), ev(n.right)
+            if isinstance(n.op, ast.Pow) and abs(b) > 64:
+                raise ValueError("exponent too large")
+            if isinstance(n.op, ast.Add):
+                return a + b
+            if isinstance(n.op, ast.Sub):
+                return a - b
+            if isinstance(n.op, ast.Mult):
+                return a * b
+            if isinstance(n.op, ast.Div):
+                return a / b if b else float("inf")
+            return a ** b
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "sqrt" and len(n.args) == 1:
+            return math.sqrt(ev(n.args[0]))
+        raise ValueError("not arithmetic")
+    try:
+        v = ev(tree)
+        return v if math.isfinite(v) else None
+    except Exception:
+        return None
+
+
+def parse_number(s: str | None) -> float | None:
+    """A number from an answer string: the whole string as arithmetic (2*pi/3, \frac{1}{2}, 25%), else its last number."""
+    if not s:
+        return None
+    t = _strip_math(s)
+    pct = t.endswith("%")
+    t2 = t.rstrip("%").strip()
+    v = _safe_eval(t2)
+    if v is None:
+        m = _NUM_RE.findall(t2)
+        if not m:
+            return None
+        v = float(m[-1].replace(",", ""))
+    return v / 100.0 if pct else v
+
+
+def _norm_text_answer(s: str) -> str:
+    s = unicodedata.normalize("NFKC", _strip_math(s)).lower()
+    s = re.sub(r"[\"'`*_.,;:!?()\[\]]", " ", s)
+    s = re.sub(r"\b(the|a|an)\b", " ", s)
+    return " ".join(s.split())
+
+
+# answer types as datasets name them (DynaMath: float / multiple choice / text)
+_ANSWER_TYPES = {"number": "number", "float": "number", "int": "number", "integer": "number", "numeric": "number",
+                 "choice": "choice", "multiple choice": "choice", "multiple_choice": "choice", "mc": "choice",
+                 "text": "text", "free_form": "text", "string": "text"}
+
+
+def infer_answer_type(ref: str) -> str:
+    r = (ref or "").strip()
+    if re.fullmatch(r"\(?[A-Ha-h]\)?", r):
+        return "choice"
+    if parse_number(r) is not None and re.fullmatch(r"[\s\d.,+\-eE%$\\{}()/^*a-z]*", r) and _NUM_RE.search(r):
+        return "number"
+    return "text"
+
+
+def answer_metrics(pred_text: str, ref: str, opts: dict | None = None, answer_type: str | None = None) -> dict:
+    """1 if the final answer matches the reference, else 0.
+      number: relative tolerance rel_tol or absolute tolerance abs_tol (either passes)
+      choice: same option letter (A-H)
+      text:   equal after lowercasing and removing punctuation/articles, or the answer's first or last word equals it"""
+    o = dict(DEFAULT_ANSWER, **(opts or {}))
+    kind = _ANSWER_TYPES.get(str(answer_type).strip().lower()) if answer_type else None
+    kind = kind or infer_answer_type(ref)
+    ans, how = extract_answer(pred_text)
+    ok = False
+    if kind == "number":
+        rv = parse_number(ref)
+        pv = parse_number(ans)
+        if pv is None and how != "boxed":  # no number on the answer line: take the output's last number
+            m = _NUM_RE.findall(clean_output(pred_text))
+            pv = float(m[-1].replace(",", "")) if m else None
+        if pv is not None and rv is not None:
+            ok = abs(pv - rv) <= max(o["abs_tol"], o["rel_tol"] * abs(rv))
+        got = None if pv is None else round(pv, 6)
+    elif kind == "choice":
+        m = _MC_RE.findall(ans or "")
+        got = m[0] if m else None
+        ok = got is not None and got.upper() == ref.strip().strip("()").upper()
+    else:
+        a, r = _norm_text_answer(ans or ""), _norm_text_answer(ref)
+        w = a.split()
+        ok = bool(r) and (a == r or (bool(w) and r in (w[0], w[-1])))
+        got = ans
+    return {"answer": got if not isinstance(got, str) else got[:200], "answer_type": kind, "answer_found": ans is not None,
+            "answer_how": how, "correct": bool(ok), "score": 1.0 if ok else 0.0}
+
+
+# --------------------------------------------------------------------------------------------
 # One entry point used by every caller
 # --------------------------------------------------------------------------------------------
-def grade(task_cfg: dict, pred: str, ref: str, grading_cfg: dict | None = None, hit_max: bool = False) -> dict:
-    """Grade one output. task_cfg["metric"] is "cer" or "table". Returns a flat dict with "score"."""
+def grade(task_cfg: dict, pred: str, ref: str, grading_cfg: dict | None = None, hit_max: bool = False,
+          answer_type: str | None = None) -> dict:
+    """Grade one output. task_cfg["metric"] is "cer", "table" or "answer". Returns a flat dict with "score".
+    answer_type (answer metric only): "number" | "choice" | "text"; inferred from the reference when None."""
     g = grading_cfg or {}
     norm_opts = g.get("arabic_norm")
     loop_opts = g.get("loop")
@@ -345,8 +517,11 @@ def grade(task_cfg: dict, pred: str, ref: str, grading_cfg: dict | None = None, 
     out = clean_output(raw)
     res = {"hit_max": bool(hit_max), "empty": not out.strip()}
     res.update(loop_stats(raw, loop_opts))
-    if task_cfg.get("metric", "cer") == "table":
+    metric = task_cfg.get("metric", "cer")
+    if metric == "table":
         res.update(table_metrics(out, ref, norm_opts))
+    elif metric == "answer":
+        res.update(answer_metrics(raw, ref, g.get("answer"), answer_type))
     else:
         p, r = normalize(out, norm_opts), normalize(ref, norm_opts)
         c = cer(p, r)

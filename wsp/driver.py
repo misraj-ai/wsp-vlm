@@ -27,7 +27,7 @@ from . import model_io, policy
 from .data import load_dir, split_dev_holdout
 from .edits import export_weights, store_for
 from .forward import ForwardServer, format_result
-from .grading import DEFAULT_NORM
+from .grading import DEFAULT_ANSWER, DEFAULT_NORM
 from .kernel import Kernel
 
 SYSTEM = "Answer the user's request."
@@ -82,7 +82,7 @@ class Run:
         _jdump(os.path.join(self.dir, "meta", "model.json"), self.disc)
         _jdump(os.path.join(self.dir, "meta", "practice.json"),
                [{"id": r["id"], "task": r["task"], "split": self.split_of[r["id"]], "image": r["image"],
-                 "reference": r["reference"]} for r in self.items])
+                 "reference": r["reference"], "prompt": model_io.item_prompt(r, cfg["tasks"])} for r in self.items])
         self.store = store_for(os.path.join(self.work, "edit"), os.path.join(self.dir, "weights"), self.disc, cfg)
         self.server = ForwardServer(cfg, self.model, self.processor, self.disc, self.items, self.split_of, self.store, self.work)
         self.kernel = Kernel(self.dir, cfg["kernel"], sorted({os.path.dirname(r["image"]) for r in self.items}))
@@ -99,15 +99,23 @@ class Run:
         c, b, lim = self.cfg, self.cfg["budget"], self.cfg["limits"]
         tpl = open(c["agent"].get("prompt_template") or os.path.join(PROMPTS, "task_v1.md"), encoding="utf-8").read()
         ex = c["experiment"]["tasks"]
-        tasks = "\n".join(f"- {n} ({c['tasks'][n]['description']}): prompt {json.dumps(c['tasks'][n]['prompt'], ensure_ascii=False)}; "
-                          "metric: " + ("table (header and body cells)" if c["tasks"][n]["metric"] == "table" else "character error rate")
+        per_item = {r["task"] for r in self.items if r.get("prompt")}
+        mname = {"table": "table (header and body cells)", "answer": "answer accuracy", "cer": "character error rate"}
+
+        def _prompt_desc(n):
+            t = c["tasks"][n]
+            if n in per_item:
+                return ("each item has its own question (practice() shows the full prompt of every item)"
+                        + (f", followed by {json.dumps(t['prompt_suffix'], ensure_ascii=False)}" if t.get("prompt_suffix") else ""))
+            return "prompt " + json.dumps(t["prompt"] + (t.get("prompt_suffix") or ""), ensure_ascii=False)
+        tasks = "\n".join(f"- {n} ({c['tasks'][n]['description']}): {_prompt_desc(n)}; metric: {mname[c['tasks'][n]['metric']]}"
                           + ("; Arabic" if c["tasks"][n].get("arabic") else "") for n in ex)
         if len(ex) == 1:
             goal = (f"Make the vision-language model described below better at {c['tasks'][ex[0]]['description']} (the task "
                     f"'{ex[0]}').")
             evaluated = ("Your edit is then evaluated on a PRIVATE test set of this task that you will never see. It comes from "
-                         "the same kind of documents as your practice data, and it is scored exactly as your practice answers "
-                         "are scored. The model is also tested on its other document tasks, which should not get worse.")
+                         "the same kind of data as your practice items, and it is scored exactly as your practice answers "
+                         "are scored. The model is also tested on its other tasks, which should not get worse.")
         else:
             goal = ("Make the vision-language model described below better at reading documents: "
                     + "; ".join(c["tasks"][n]["description"] for n in ex) + ".")
@@ -128,6 +136,15 @@ class Run:
                      "0.5 * body-cell F1 over cell texts normalized "
                      + ("as for text tasks" if "cer" in metrics else "(" + ", ".join(k + "=" + str(v) for k, v in norm.items()) + ")")
                      + ". No table in the output scores 0.")
+        if "answer" in metrics:
+            ao = dict(DEFAULT_ANSWER, **(c["grading"].get("answer") or {}))
+            g.append("- Short-answer tasks: score = 1 if the final answer is right, else 0. The final answer is the content of the "
+                     "last \\boxed{...}, else the text after the last 'answer is' / 'answer:', else the last line (reasoning between "
+                     "<think> tags is removed first). Numbers: right if within a relative error of "
+                     f"{ao['rel_tol']} or an absolute error of {ao['abs_tol']} of the reference (fractions, pi, sqrt and % are "
+                     "evaluated; if no number is found on the answer line, the last number in the output is used). Option "
+                     "letters: same letter. Text: equal after lowercasing and removing punctuation and articles, or the "
+                     "answer's first or last word equals the reference.")
         g.append("- Also reported, not scored: loops (a repeating tail), outputs cut at the token limit, empty outputs"
                  + (", Latin share in Arabic tasks." if any(c["tasks"][n].get("arabic") for n in ex) else "."))
         grading = "\n".join(g)

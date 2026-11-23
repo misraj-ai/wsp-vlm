@@ -69,6 +69,13 @@ def taxonomy(rows, task_cfg):
                 (">=0.9 not exact", [r for r in rows if r["header_cell_f1"] >= 0.9 and not r["header_exact"]]),
                 ("exact", ok))},
         })
+    elif task_cfg["metric"] == "answer":
+        types = sorted({r["answer_type"] for r in rows})
+        t.update({"accuracy": t["score"],
+                  "answer_found_rate": mean(float(r["answer_found"]) for r in rows),
+                  "answer_how": {h: sum(r["answer_how"] == h for r in rows) for h in ("boxed", "answer_line", "last_line", "none")},
+                  "by_answer_type": {k: {"n": sum(r["answer_type"] == k for r in rows),
+                                         "accuracy": mean(r["score"] for r in rows if r["answer_type"] == k)} for k in types}})
     else:
         cs = sorted(r["cer"] for r in rows)
         t.update({"cer_mean": mean(cs), "cer_p50": cs[len(cs) // 2], "cer_p90": cs[int(0.9 * (len(cs) - 1))]})

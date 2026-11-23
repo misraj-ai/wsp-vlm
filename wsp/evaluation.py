@@ -18,7 +18,8 @@ def run_items(model, processor, cfg, items, protocol=None, progress=True) -> lis
         part = items[b:b + chunk]
         outs = model_io.generate(model, processor, part, cfg["tasks"], proto, cfg["model"].get("chat_template_kwargs"))
         for it, o in zip(part, outs):
-            g = grade(cfg["tasks"][it["task"]], o["text"], it["reference"], cfg["grading"], o["hit_max"])
+            g = grade(cfg["tasks"][it["task"]], o["text"], it["reference"], cfg["grading"], o["hit_max"],
+                      (it.get("meta") or {}).get("answer_type"))
             rows.append(dict({"id": it["id"], "task": it["task"], "text": o["text"], "n_tokens": o["n_tokens"]}, **g))
         if progress:
             print(f"  {len(rows)}/{len(items)} items, {time.time() - t0:.0f} s", flush=True)

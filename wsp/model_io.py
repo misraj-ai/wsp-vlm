@@ -278,6 +278,15 @@ def _messages(prompt: str, system: str | None):
     return m
 
 
+def item_prompt(item: dict, tasks: dict) -> str:
+    """The prompt an item is asked with: its own "prompt" field if the data has one, else the task's prompt,
+    then the task's optional prompt_suffix (e.g. an answer-format instruction added to every per-item question)."""
+    t = tasks[item["task"]]
+    p = item.get("prompt") or t["prompt"]
+    suf = t.get("prompt_suffix") or ""
+    return f"{p}{suf}" if suf else p
+
+
 def prompt_text(processor, prompt: str, protocol: dict, chat_kwargs: dict) -> str:
     return processor.apply_chat_template(_messages(prompt, protocol.get("system_prompt")),
                                          add_generation_prompt=True, tokenize=False, **(chat_kwargs or {}))
@@ -347,7 +356,7 @@ def generate(model, processor, items: list[dict], tasks: dict, protocol: dict, c
     dev = next(model.parameters()).device
     for b in range(0, len(items), bs):
         batch = items[b:b + bs]
-        texts = [prompt_text(processor, it.get("prompt") or tasks[it["task"]]["prompt"], protocol, chat_kwargs) for it in batch]
+        texts = [prompt_text(processor, item_prompt(it, tasks), protocol, chat_kwargs) for it in batch]
         imgs = [open_image(it["image"], protocol.get("image_max_side")) for it in batch]
         enc = encode(processor, texts, imgs, padding=True).to(dev)
         if "pixel_values" in enc and enc["pixel_values"].is_floating_point():

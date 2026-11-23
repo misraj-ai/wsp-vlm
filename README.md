@@ -79,6 +79,25 @@ Each experiment picks its tasks:
 | `configs/experiments/handwriting.yaml` | handwriting | all four |
 | `configs/experiments/all.yaml` | all four | all four |
 
+### Task metrics
+
+Each task sets `metric`:
+
+- `cer`: score = 1 - CER after normalization (text tasks).
+- `table`: 0.5 x header-cell F1 + 0.5 x body-cell F1. Every reference must contain a table
+  (`scripts/tools/split_tables.py` splits a mixed file).
+- `answer`: short-answer accuracy (math / chart QA such as DynaMath). The final answer is taken from the last
+  `\boxed{}`, else the last "answer is / answer:", else the last line.
+  - Numbers match within `grading.answer.rel_tol` (default 0.01) or `abs_tol` (default 0.001).
+  - Option letters must be the same letter.
+  - Text must be equal after lowercasing and removing punctuation and articles.
+  - The answer type is inferred from the reference unless an item has `meta.answer_type`
+    (`float`, `multiple choice` or `text`).
+
+When rows of a task file carry their own `"prompt"`, it replaces the task's `prompt`. The task's `prompt` is then
+only a fallback, and must still be non-empty. The task's `prompt_suffix` (default empty) is appended to every
+prompt, for example an answer-format instruction.
+
 A single-task agent sees only its task: the prompt, the practice items and the forward tool are restricted to
 it. It is told that the model's other tasks are also tested.
 

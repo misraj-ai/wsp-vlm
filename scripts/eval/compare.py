@@ -74,6 +74,11 @@ for path in a.edited:
             extra = (f"header exact {hb:.3f} -> {he:.3f} (fixed {fixed}, broken {broke}); body F1 change on tables whose header "
                      f"was fixed: {sum(fixed_body) / len(fixed_body):+.4f}" if fixed_body else
                      f"header exact {hb:.3f} -> {he:.3f} (fixed {fixed}, broken {broke})")
+        elif "answer_found" in b_rows[0]:
+            extra = (f"accuracy {rate(b_rows, 'correct'):.4f} -> {rate(e_rows, 'correct'):.4f}; answer found "
+                     f"{rate(b_rows, 'answer_found'):.3f} -> {rate(e_rows, 'answer_found'):.3f}; fixed "
+                     f"{sum(1 for r in b_rows if not r['correct'] and ei[r['id']]['correct'])}, broken "
+                     f"{sum(1 for r in b_rows if r['correct'] and not ei[r['id']]['correct'])}")
         elif "cer" in b_rows[0]:
             extra = f"CER {sum(r['cer'] for r in b_rows) / len(b_rows):.4f} -> {sum(r['cer'] for r in e_rows) / len(e_rows):.4f}"
         lines.append(f"| {t} | {rate(b_rows, 'loop'):.3f} -> {rate(e_rows, 'loop'):.3f} | {rate(b_rows, 'hit_max'):.3f} -> "

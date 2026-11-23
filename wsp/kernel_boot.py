@@ -10,7 +10,7 @@ Namespace given to the agent (documented in the task prompt):
   W_current(name)             edited tensor if one is saved, else the original
   save_edit(name, tensor)     replace a tensor (validated; refusals raise ValueError)
   remove_edit(name), clear_edits(), edits()
-  practice(task=None, split=None) -> list of {id, task, split, image, reference}
+  practice(task=None, split=None) -> list of {id, task, split, image, reference, prompt}
   load_image(id)              PIL image of a practice item
   load_gen(k, model)          the per-item results of generation pass k ("original" | "edited")
   load_fwd(k, model)          the arrays of teacher-forced pass k

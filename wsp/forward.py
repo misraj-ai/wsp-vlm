@@ -47,7 +47,11 @@ def summarize(rows: list[dict], tasks: dict) -> dict:
         rs = [r for r in rows if r["task"] == t]
         s = {"n": len(rs), "score": _mean([r["score"] for r in rs]), "loop_rate": _mean([float(r["loop"]) for r in rs]),
              "cut_rate": _mean([float(r["hit_max"]) for r in rs])}
-        if tasks[t].get("metric") == "table":
+        if tasks[t].get("metric") == "answer":
+            s.update({"accuracy": _mean([r["score"] for r in rs]),
+                      "answer_found_rate": _mean([float(r["answer_found"]) for r in rs]),
+                      "boxed_rate": _mean([float(r["answer_how"] == "boxed") for r in rs])})
+        elif tasks[t].get("metric") == "table":
             ok = [r for r in rs if r.get("header_exact")]
             bad = [r for r in rs if not r.get("header_exact")]
             s.update({"parsed_rate": _mean([float(r["parsed"]) for r in rs]),
@@ -88,6 +92,8 @@ def format_result(res: dict) -> str:
                          f"{_f(v['header_cell_f1'], 3)} body_f1 {_f(v['body_cell_f1'], 3)} (if header exact "
                          f"{_f(v['body_cell_f1_if_header_exact'], 3)}, if wrong {_f(v['body_cell_f1_if_header_wrong'], 3)}) "
                          f"shape_ok {_f(v['shape_ok_rate'], 3)}" if "header_exact_rate" in v else
+                         f"accuracy {_f(v['accuracy'], 3)} answer found {_f(v['answer_found_rate'], 3)} "
+                         f"boxed {_f(v['boxed_rate'], 3)}" if "accuracy" in v else
                          f"CER {_f(v['cer'])} WER {_f(v['wer'])}")
                 if "latin_share" in v:
                     extra += f" latin_share {_f(v['latin_share'], 3)}"
@@ -167,7 +173,8 @@ class ForwardServer:
                 outs = model_io.generate(self.model, self.proc, items, self.tasks, proto, self.chat)
             rows = []
             for it, o in zip(items, outs):
-                g = grade(self.tasks[it["task"]], o["text"], it["reference"], self.cfg["grading"], o["hit_max"])
+                g = grade(self.tasks[it["task"]], o["text"], it["reference"], self.cfg["grading"], o["hit_max"],
+                          (it.get("meta") or {}).get("answer_type"))
                 rows.append(dict({"id": it["id"], "task": it["task"], "split": it["split"], "text": o["text"],
                                   "n_tokens": o["n_tokens"], "reference": it["reference"]}, **g))
             fn = os.path.join(self.work, f"gen_{k}_{name}.jsonl")
@@ -222,7 +229,7 @@ class ForwardServer:
             buf, offs, meta_items, total = {}, {}, [], 0
             with self.swap.applied(edits if name == "edited" else None):
                 for (it, target), s in zip(pairs, specs):
-                    prompt = s.get("prompt") or it.get("prompt") or self.tasks[it["task"]]["prompt"]
+                    prompt = s.get("prompt") or model_io.item_prompt(it, self.tasks)
                     r = model_io.teacher_forced(self.model, self.proc, self.disc, it, prompt, target, self.protocol,
                                                 cap, self.chat, append_eos=s.get("append_eos", True))
                     total += int(r["input_ids"].shape[0])

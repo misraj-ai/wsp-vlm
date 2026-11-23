@@ -18,13 +18,13 @@ WHAT YOU HAVE
    - `MODEL`: a dict describing the network (block lists, the matrices that write the residual stream in each block, frozen tensors, widths)
    - `list_params(pattern=None)` returns [(name, shape, dtype)]; `W(name)` returns the original tensor (float32); `W_current(name)` returns your edited version if you saved one
    - `save_edit(name, tensor)` replaces a whole tensor in your edit. Shape must match. Refused: the frozen tensors listed above, NaN/inf, and an edit that only multiplies a whole tensor by one constant. `remove_edit(name)`, `clear_edits()`, `edits()` (a summary)
-   - `practice(task=None, split=None)` returns the practice items (id, task, split, image path, reference); `load_image(id)` returns the image
+   - `practice(task=None, split=None)` returns the practice items (id, task, split, image path, reference, the prompt the model is asked with); `load_image(id)` returns the image
    - `load_gen(k, model)` returns the graded outputs of generation pass k; `load_fwd(k, model)` returns the arrays of teacher-forced pass k
    - `WORK`: your working folder, which persists. Keep a notebook in `WORK/notes.md`: if this conversation is restarted, you get that file back, plus your current edit and the budget status.
    At most {{PYTHON_RUNS}} Python runs, each at most {{KERNEL_TIMEOUT}} seconds.
 2. Practice data (public, never in the private test sets): {{PRACTICE_STATS}}. Every item has a fixed split, made before you started: "dev" for choosing edits, "holdout" for confirming an edit you have already frozen. Using the holdout only for confirmation is your best protection against fooling yourself.
 3. A forward-pass tool with a budget of {{PASSES}} passes. Reply with one ```forward block holding one JSON object. A request that fails is not counted. Two kinds:
-   (a) GENERATION: the model transcribes practice items with the evaluation protocol, and every output is graded.
+   (a) GENERATION: the model answers practice items (with each item's prompt) under the evaluation protocol, and every output is graded.
        {"type": "generate", "model": "original" | "edited" | "both", "task": "table", "split": "dev", "n": 64, "seed": 0}
        or {"type": "generate", "model": "both", "ids": ["...", "..."]}
        At most {{GEN_MAX}} items for one model, or {{GEN_BOTH_MAX}} per model for "both", which runs the original and your edited weights on the same items and returns paired differences. Optional "max_new_tokens" (up to the protocol's limit). The returned summary has per-task scores, error rates, loop and cut-off rates and, for tables, header accuracy and body accuracy split by whether the header was right. Per-item outputs: `load_gen(k, model)`.

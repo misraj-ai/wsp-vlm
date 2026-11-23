@@ -43,8 +43,8 @@ DEFAULTS = {
         "seed": 0,
         "system_prompt": None,
     },
-    "tasks": {},                      # name -> {prompt, metric: cer|table, arabic: bool, description}
-    "grading": {"arabic_norm": {}, "loop": {}},
+    "tasks": {},                      # name -> {prompt, prompt_suffix, metric: cer|table|answer, arabic, description}
+    "grading": {"arabic_norm": {}, "loop": {}, "answer": {}},
     "practice": {
         "dir": None,                  # directory holding <task>.jsonl (public data only)
         "dev_fraction": 0.5,          # DEV (choose edits) / HOLDOUT (confirm a frozen edit), fixed before the run
@@ -134,8 +134,12 @@ def load(path: str, overrides: dict | None = None) -> dict:
         t.setdefault("metric", "cer")
         t.setdefault("arabic", False)
         t.setdefault("description", name)
-        if "prompt" not in t:
-            raise ValueError(f"config: task {name} needs a prompt")
+        t.setdefault("prompt_suffix", "")
+        if "prompt" not in t or not isinstance(t["prompt"], str) or not t["prompt"].strip():
+            raise ValueError(f"config: task {name} needs a non-empty prompt (with per-item prompts in the data, it is "
+                             "only used for items that have none)")
+        if t["metric"] not in ("cer", "table", "answer"):
+            raise ValueError(f"config: task {name}: metric must be cer, table or answer, not {t['metric']!r}")
     ex = cfg["experiment"]
     if not ex.get("tasks"):
         ex["tasks"] = list(cfg["tasks"])
