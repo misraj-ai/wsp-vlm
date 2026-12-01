@@ -49,7 +49,15 @@ DEFAULTS = {
         "dir": None,                  # directory holding <task>.jsonl (public data only)
         "dev_fraction": 0.5,          # DEV (choose edits) / HOLDOUT (confirm a frozen edit), fixed before the run
         "max_items_per_task": None,
+        # Items held back by the harness: invisible to the agent (not in practice.json, images not mounted, ids refused
+        # by the forward tool) and scored once, original vs submitted edit, when the run finishes (submission/blind_check.json).
+        "reserve_fraction": 0.0,
+        "blind_check": True,
     },
+    # Who picks the practice items of a forward pass. "harness": the agent gives only task / split / n for generation;
+    # the harness draws the items with a secret seed (no "ids", no "seed"), and teacher-forced reads may name dev items
+    # only. "agent": the agent may list ids and choose the seed (the 0.8B study's behaviour).
+    "forward": {"item_choice": "harness"},
     "budget": {
         "passes": 25,
         "max_failed_requests": 40,
@@ -64,6 +72,7 @@ DEFAULTS = {
         "tf_max_items": 256,
         "tf_max_tokens_total": 400_000,
         "tf_max_attn_items": 16,
+        "tf_max_capture_gb": 4.0,     # activations returned by one teacher-forced pass (fp16), per model
         "kernel_timeout_s": 900,
         "output_max_chars": 15000,
     },
@@ -82,6 +91,8 @@ DEFAULTS = {
         "allow_unsandboxed": False,   # must be true to run with sandbox: none
         "mem_gb": 96,                 # address-space cap for the kernel process
         "threads": 8,
+        "proc": "auto",               # auto | proc | noproc | noproc_devbind: how the sandbox provides /proc and /dev
+        "must_not_see": [],           # extra host paths the start-up isolation check must find invisible
         "extra_ro_binds": [],         # extra read-only paths the kernel needs (e.g. a Python env outside /usr)
         "python": None,               # interpreter for the kernel (default: this one)
     },

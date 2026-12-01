@@ -13,6 +13,7 @@ from wsp import model_io
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ARCHS = [("qwen3_5", "Qwen3_5ForConditionalGeneration"), ("qwen3_vl", "Qwen3VLForConditionalGeneration"),
+         ("qwen2_5_vl", "Qwen2_5_VLForConditionalGeneration"),
          ("lighton_ocr", "LightOnOcrForConditionalGeneration"), ("paddleocr_vl", "PaddleOCRVLForConditionalGeneration"),
          ("smolvlm", "SmolVLMForConditionalGeneration"), ("lfm2_vl", "Lfm2VlForConditionalGeneration"),
          ("internvl", "InternVLForConditionalGeneration"), ("idefics3", "Idefics3ForConditionalGeneration")]
@@ -39,6 +40,12 @@ def test_discovery(mt, cls):
             _shrink(getattr(cfg, sub))
     if mt == "qwen3_5":
         cfg.text_config.layer_types = ["linear_attention", "full_attention"]
+    if mt == "qwen2_5_vl":                       # Baseer's architecture: M-RoPE sections must match the shrunk head size
+        tc = cfg.text_config
+        rp = dict(getattr(tc, "rope_parameters", None) or {"rope_type": "default", "rope_theta": 1000000.0})
+        rp["mrope_section"] = [4, 6, 6]
+        tc.rope_parameters = rp
+        cfg.vision_config.fullatt_block_indexes = [1]
     m = getattr(tf, cls)(cfg)
     d = model_io.discover(m)
     params = dict(m.named_parameters())
@@ -70,6 +77,25 @@ def test_qwen35_generate_and_capture(tmp_path, toy):
     assert {"lm.resid.0", "lm.resid.1", "lm.attn_out.0", "lm.attn_out.1", "vision.resid.0"} <= set(r["acts"])
     r2 = model_io.teacher_forced(m, p, d, items[0], "Extract the table.", "abc", {}, {"lm_resid": [1], "positions": "image"})
     assert r2["positions"].numel() > 0 and r2["acts"]["lm.resid.1"].shape[0] == r2["positions"].numel()
+
+
+@pytest.mark.skipif(importlib.util.find_spec("torchvision") is None, reason="Qwen processors need torchvision")
+def test_qwen25vl_baseer_arch_generate_and_capture(tmp_path, toy):
+    """Baseer (Qwen2.5-VL): discovery with the tied head frozen, greedy generation, teacher-forced capture."""
+    subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "agent", "make_toy.py"), "--out", str(tmp_path), "--arch",
+                    "qwen25vl"], check=True, capture_output=True)
+    m, p = model_io.load_model({"path": str(tmp_path / "model"), "dtype": "float32", "device": "cpu"})
+    d = model_io.discover(m)
+    assert len(d["lm"]) == 2 and len(d["vision"]) == 2 and any("merger" in c for c in d["connector"])
+    assert any("embed_tokens" in f for f in d["frozen"])            # tied output head: frozen through the embedding
+    img = str(next((toy / "data" / "public" / "images").glob("table_*.png")))
+    items = [{"id": "a", "task": "t", "image": img}, {"id": "b", "task": "t", "image": img}]
+    outs = model_io.generate(m, p, items, {"t": {"prompt": "Extract the table."}}, {"max_new_tokens": 6, "batch_size": 1})
+    assert len(outs) == 2 and outs[0]["text"] == outs[1]["text"]
+    r = model_io.teacher_forced(m, p, d, items[0], "Extract the table.", "<table><tr><th>A</th></tr></table>", {},
+                                {"lm_resid": "all", "lm_mlp_act": [0], "vision_resid": [0], "connector": True, "topk": 2})
+    assert r["target_logprobs"].numel() == r["input_ids"].numel() - r["prompt_len"]
+    assert {"lm.resid.0", "lm.resid.1", "vision.resid.0"} <= set(r["acts"])
 
 
 @pytest.mark.skipif(importlib.util.find_spec("num2words") is None, reason="the SmolVLM processor needs num2words")

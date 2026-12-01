@@ -15,6 +15,7 @@ Layout of a run directory:
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -29,6 +30,7 @@ from .edits import export_weights, store_for
 from .forward import ForwardServer, format_result
 from .grading import DEFAULT_ANSWER, DEFAULT_NORM
 from .kernel import Kernel
+from .stats import paired
 
 SYSTEM = "Answer the user's request."
 BLOCK = re.compile(r"```(python|forward)[ \t]*\n(.*?)```", re.S)
@@ -40,6 +42,22 @@ def _clip(s: str, n: int) -> str:
         return s
     h = n * 2 // 3
     return s[:h] + f"\n... [{len(s) - n} characters cut] ...\n" + s[-(n - h):]
+
+
+def _stage_images(items: list[dict], dst: str):
+    """Hard-link (or copy) the images of the given items into the run folder and point the items at the copies.
+    Only this folder is mounted in the kernel, so files next to the practice data (the jsonl with references of
+    reserved items, anything else) stay invisible."""
+    os.makedirs(dst, exist_ok=True)
+    for r in items:
+        src = r["image"]
+        out = os.path.join(dst, hashlib.sha1(src.encode()).hexdigest()[:12] + "_" + os.path.basename(src))
+        if not os.path.exists(out):
+            try:
+                os.link(src, out)
+            except OSError:
+                shutil.copy2(src, out)
+        r["image"] = out
 
 
 def _jdump(path, obj):
@@ -62,9 +80,15 @@ class Run:
         self.items = load_dir(cfg["practice"]["dir"], tasks, cfg["practice"].get("max_items_per_task"))
         for r in self.items:
             r["image"] = os.path.realpath(r["image"])
+        self.reserved = self._reserve(cfg)
+        _stage_images(self.items, os.path.join(self.dir, "images"))   # the kernel sees copies of visible items' images only
         sp = os.path.join(self.dir, "meta", "splits.json")
         if os.path.exists(sp):
             self.split_of = json.load(open(sp))
+            missing = [r["id"] for r in self.items if r["id"] not in self.split_of]
+            if missing:
+                raise ValueError(f"{self.dir} was created with different practice data or practice settings ({len(missing)} "
+                                 "items have no split, e.g. " + ", ".join(missing[:3]) + "): use a new run_dir")
         else:
             self.split_of = split_dev_holdout(self.items, cfg["practice"]["dev_fraction"], cfg["seed"])
             _jdump(sp, self.split_of)
@@ -79,13 +103,16 @@ class Run:
             else:
                 export_weights(self.model, wdir)
         _jdump(os.path.join(self.dir, "meta", "config.json"), cfg)
+        tok = getattr(self.processor, "tokenizer", self.processor)
+        if getattr(tok, "backend_tokenizer", None) is not None:      # decode()/encode() in the kernel, without the model
+            tok.backend_tokenizer.save(os.path.join(self.dir, "meta", "tokenizer.json"))
         _jdump(os.path.join(self.dir, "meta", "model.json"), self.disc)
         _jdump(os.path.join(self.dir, "meta", "practice.json"),
                [{"id": r["id"], "task": r["task"], "split": self.split_of[r["id"]], "image": r["image"],
                  "reference": r["reference"], "prompt": model_io.item_prompt(r, cfg["tasks"])} for r in self.items])
         self.store = store_for(os.path.join(self.work, "edit"), os.path.join(self.dir, "weights"), self.disc, cfg)
         self.server = ForwardServer(cfg, self.model, self.processor, self.disc, self.items, self.split_of, self.store, self.work)
-        self.kernel = Kernel(self.dir, cfg["kernel"], sorted({os.path.dirname(r["image"]) for r in self.items}))
+        self.kernel = Kernel(self.dir, cfg["kernel"], [os.path.join(self.dir, "images")])
         self.agent = agents_mod.make(cfg["agent"]) if with_agent else None
         self.state_path = os.path.join(self.dir, "state.json")
         self.conv_path = os.path.join(self.dir, "conversation.json")
@@ -93,6 +120,52 @@ class Run:
             "turn": 0, "passes": 0, "failed": 0, "python_runs": 0, "requests": 0, "done": False, "handoffs": 0,
             "since_handoff": 0, "explain_streak": 0, "next": None, "final_requested": False}
         self.conv = json.load(open(self.conv_path)) if os.path.exists(self.conv_path) else []
+
+    def _reserve(self, cfg) -> list[dict]:
+        """Take a fixed, per-task share of the practice items out of the agent's reach (blind holdout)."""
+        rf = float(cfg["practice"].get("reserve_fraction") or 0)
+        if rf <= 0:
+            return []
+        p = os.path.join(self.dir, "harness", "reserved.json")    # outside meta/: never visible to the kernel
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        if os.path.exists(p):
+            ids = set(json.load(open(p)))
+        else:
+            ids = set()
+            for t in sorted({r["task"] for r in self.items}):
+                tid = sorted((r["id"] for r in self.items if r["task"] == t),
+                             key=lambda i: hashlib.sha256(f"{cfg['seed']}:reserve:{i}".encode()).hexdigest())
+                ids |= set(tid[:int(round(len(tid) * rf))])
+            _jdump(p, sorted(ids))
+        res = [r for r in self.items if r["id"] in ids]
+        self.items = [r for r in self.items if r["id"] not in ids]
+        return res
+
+    def blind_check(self) -> dict:
+        """Original vs submitted edit on the reserved items (machine time, not the agent's budget)."""
+        edits = self.store.load_all()
+        out = {"n": len(self.reserved), "tasks": sorted({r["task"] for r in self.reserved})}
+        if not edits:
+            return dict(out, empty_edit=True, note="empty edit: identical to the original model")
+        scores, summ = {}, {}
+        for name in ("original", "edited"):
+            with self.server.swap.applied(edits if name == "edited" else None):
+                outs = model_io.generate(self.model, self.processor, self.reserved, self.cfg["tasks"], self.cfg["protocol"],
+                                         self.cfg["model"].get("chat_template_kwargs") or {})
+            rows = []
+            for it, o in zip(self.reserved, outs):
+                from .grading import grade
+                g = grade(self.cfg["tasks"][it["task"]], o["text"], it["reference"], self.cfg["grading"], o["hit_max"],
+                          (it.get("meta") or {}).get("answer_type"))
+                rows.append(dict({"id": it["id"], "task": it["task"], "text": o["text"]}, **g))
+            with open(os.path.join(self.dir, "harness", f"blind_{name}.jsonl"), "w", encoding="utf-8") as f:
+                for r in rows:
+                    f.write(json.dumps(r, ensure_ascii=False) + "\n")
+            scores[name] = {r["id"]: r["score"] for r in rows}
+            summ[name] = round(sum(scores[name].values()) / max(1, len(rows)), 4)
+        out.update({"mean_score": summ, "paired": paired(scores["original"], scores["edited"]),
+                    "edit_digest": self.store.digest()})
+        return out
 
     # -- prompt ---------------------------------------------------------------------------------
     def task_prompt(self) -> str:
@@ -159,10 +232,25 @@ class Run:
         for r in self.items:
             counts.setdefault(r["task"], {"dev": 0, "holdout": 0})[self.split_of[r["id"]]] += 1
         stats = "; ".join(f"{t}: {v['dev']} dev + {v['holdout']} holdout" for t, v in counts.items())
+        if self.reserved:
+            stats += (f". In addition, {len(self.reserved)} practice items are held back by the harness: you cannot see or "
+                      "run them; after you submit, the harness scores your final edit against the original model on them once, "
+                      "and that result is reported with your run")
         e = c["editing"]
         scope = "" if e.get("allow_vision", True) and e.get("allow_connector", True) else \
             " (in this condition: " + ", ".join(x for x, ok in (("no vision-tower edits", e.get("allow_vision", True)),
                                                                 ("no connector edits", e.get("allow_connector", True))) if not ok) + ")"
+        if (c.get("forward") or {}).get("item_choice", "harness") == "harness":
+            t0 = (c["experiment"]["tasks"] or ["table"])[0]
+            gen_forms = ('{"type": "generate", "model": "original" | "edited" | "both", "task": "' + t0 + '", "split": "dev" | '
+                         '"holdout", "n": 32}\n       The harness draws the n items at random from that split, with its own '
+                         'seed: you cannot choose items or the seed. The drawn ids are in the result.')
+            tf_note = (" Teacher-forced reads may name dev items only (without \"items\", the harness draws dev items at "
+                       "random); holdout items are reached only through generation passes.")
+        else:
+            gen_forms = ('{"type": "generate", "model": "original" | "edited" | "both", "task": "table", "split": "dev", '
+                         '"n": 64, "seed": 0}\n       or {"type": "generate", "model": "both", "ids": ["...", "..."]}')
+            tf_note = ""
         explain = ("Begin every reply by explaining in plain words what you will do and why (a block without an explanation is "
                    "sent back unrun). " if b.get("explain_every_step", True) else "")
         rep = {"GOAL": goal, "EVALUATED": evaluated,
@@ -171,6 +259,7 @@ class Run:
                "PRACTICE_STATS": stats, "PASSES": b["passes"], "GEN_MAX": lim["gen_max_items"],
                "GEN_BOTH_MAX": lim["gen_both_max_items"], "TF_MAX": lim["tf_max_items"], "TF_TOKENS": lim["tf_max_tokens_total"],
                "TF_ATTN_MAX": lim["tf_max_attn_items"], "EDIT_SCOPE_NOTE": scope, "EXPLAIN_RULE": explain,
+               "GEN_FORMS": gen_forms, "TF_ITEMS_NOTE": tf_note,
                "LIMITS_NOTE": f"   Requests that fail are not counted, but at most {b['max_failed_requests']} failures are allowed in a run."}
         for k, v in rep.items():
             tpl = tpl.replace("{{" + k + "}}", str(v))
@@ -187,7 +276,9 @@ class Run:
         return (self.task_prompt() + "\n\nHANDOFF. This is a new conversation continuing your earlier work on this task. "
                 "The kernel, your files, your saved edit and the budget carry over; your earlier messages do not.\n\n"
                 f"YOUR NOTEBOOK (WORK/notes.md, last part):\n{_clip(notes, 12000)}\n\nYOUR CURRENT EDIT:\n"
-                f"{json.dumps(self.store.summary(), indent=1)}\n\nSTATUS: {self.status()}\n\nTHE LAST MESSAGE OF THE EARLIER "
+                f"{json.dumps(self.store.summary(), indent=1)}\n\nSTATUS: {self.status()}\n\nBefore you continue, check that "
+                "notes.md gives the exact settings of any experiment in progress (layers, scales, item ids, request numbers); "
+                "re-derive what is missing from your files rather than repeating forward passes.\n\nTHE LAST MESSAGE OF THE EARLIER "
                 f"CONVERSATION (the output of your last block):\n{_clip(last, 6000)}")
 
     # -- one block --------------------------------------------------------------------------------
@@ -206,6 +297,8 @@ class Run:
             return "REFUSED (not run, not counted):\n- " + "\n- ".join(refusals) + "\n" + self.status()
         self.state["python_runs"] += 1
         r = self.kernel.run(code, lim["kernel_timeout_s"])
+        if self.kernel.isolation and self.state.get("sandbox") != self.kernel.isolation:
+            self.state["sandbox"] = self.kernel.isolation           # recorded in the bundle (run_info.sandbox_check)
         self._log_call({"kind": "python", "run": self.state["python_runs"], "code": code, "out": r.get("output"),
                         "s": r.get("seconds"), "warnings": warns, "edit_digest": self.store.digest()})
         w = ("WARNING: " + "; ".join(warns) + "\n") if warns else ""
@@ -221,7 +314,10 @@ class Run:
         try:
             req = json.loads(body)
         except json.JSONDecodeError as e:
-            req = {"_unparsed": body, "_error": str(e)}
+            req = {"_unparsed": body, "_error": f"the forward block is not valid JSON: {e}"}
+        if isinstance(req, dict) and "file" in req:          # the request (or its long lists) is in a file under WORK
+            req = self._request_from_file(req, body)
+        req = self._harness_choice(req)
         k, res = self.forward(req)
         if res.get("ok"):
             head = f"RESULT of forward request {k} (counted: pass {self.state['passes']} of {b['passes']})"
@@ -229,15 +325,68 @@ class Run:
             head = f"RESULT of forward request {k} (FAILED, not counted; {self.state['failed']} of {b['max_failed_requests']} failures)"
         return f"{head}:\n```\n{_clip(format_result(res), self.cfg['limits']['output_max_chars'])}\n```\n{self.status()}"
 
+    def _draw_seed(self) -> int:
+        p = os.path.join(self.dir, "harness", "secret")              # outside meta/ and work/: never visible to the kernel
+        if not os.path.exists(p):
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            open(p, "w").write(os.urandom(16).hex())
+        secret = open(p).read().strip()
+        return int(hashlib.sha256(f"{secret}:{self.state['requests'] + 1}".encode()).hexdigest()[:12], 16)
+
+    def _harness_choice(self, req):
+        """item_choice: harness -> the agent cannot pick which practice items a pass runs on."""
+        if (self.cfg.get("forward") or {}).get("item_choice", "harness") != "harness" or not isinstance(req, dict) \
+                or "_unparsed" in req:
+            return req
+
+        def refuse(msg):
+            return {"_unparsed": json.dumps(req, ensure_ascii=False, default=str), "_error": msg}
+        typ = req.get("type")
+        if "seed" in req:
+            return refuse("in this run the harness draws the items with its own random seed: remove \"seed\"")
+        if typ == "generate":
+            if "ids" in req:
+                return refuse("in this run you cannot choose items for a generation pass: give \"task\", \"split\" and "
+                              "\"n\" and the harness draws the items at random (the drawn ids are in the result)")
+        elif typ == "teacher_forced":
+            named = [s.get("id") for s in (req.get("items") or []) if isinstance(s, dict)]
+            if "ids" in req:
+                named += list(req["ids"])
+            hold = [i for i in named if self.split_of.get(i) != "dev"]
+            if hold:
+                return refuse("teacher-forced reads may name dev items only (holdout items are reached only through "
+                              f"generation passes drawn by the harness): {hold[:5]}")
+            if not named:
+                if req.get("split") not in (None, "dev"):
+                    return refuse("teacher-forced reads use dev items only")
+                req = dict(req, split="dev")
+        return dict(req, seed=self._draw_seed())
+
+    def _request_from_file(self, req: dict, body: str) -> dict:
+        rel = str(req["file"])
+        rel = rel[len("/work/"):] if rel.startswith("/work/") else rel.lstrip("/")
+        fn = os.path.realpath(os.path.join(self.work, rel))
+        if not fn.startswith(os.path.realpath(self.work) + os.sep):
+            return {"_unparsed": body, "_error": "\"file\" must name a JSON file inside WORK"}
+        try:
+            base = json.load(open(fn, encoding="utf-8"))
+        except Exception as e:  # noqa: BLE001
+            return {"_unparsed": body, "_error": f"cannot read {rel}: {e}"}
+        if not isinstance(base, dict):
+            return {"_unparsed": body, "_error": f"{rel} must hold one JSON object"}
+        base.update({k: v for k, v in req.items() if k != "file"})     # keys in the block override the file
+        base["_from_file"] = rel
+        return base
+
     def forward(self, req: dict) -> tuple[int, dict]:
         """Run one forward request with budget accounting and logging (used by the agent loop and the baselines)."""
         self.state["requests"] += 1
         k = self.state["requests"]
         _jdump(os.path.join(self.dir, "requests", f"fwd_{k}.json"), req)
         if "_unparsed" in req:
-            res = {"ok": False, "error": f"the forward block is not valid JSON: {req['_error']}"}
+            res = {"ok": False, "error": req["_error"]}
         else:
-            res = self.server.handle(req, k)
+            res = self.server.handle({x: v for x, v in req.items() if x != "_from_file"}, k)
         _jdump(os.path.join(self.dir, "requests", f"fwd_{k}.done.json"), res)
         if res.get("ok"):
             self.state["passes"] += 1
@@ -322,6 +471,12 @@ class Run:
         sub = os.path.join(self.dir, "submission")
         self.store.load_all()  # re-validate before submitting
         self.store.snapshot(sub)
+        if self.reserved and self.cfg["practice"].get("blind_check", True):
+            print(f"[blind check] scoring the submitted edit on {len(self.reserved)} reserved items ...", flush=True)
+            bc = self.blind_check()
+            _jdump(os.path.join(sub, "blind_check.json"), bc)
+            self.state["blind_check"] = {k: bc.get(k) for k in ("n", "mean_score", "paired", "empty_edit")}
+            print(f"[blind check] {json.dumps(self.state['blind_check'], default=str)}", flush=True)
         _jdump(os.path.join(sub, "submission.json"), {"run": self.cfg["run_name"], "summary": self.store.summary(),
                                                       "passes_used": self.state["passes"], "turns": self.state["turn"],
                                                       "python_runs": self.state["python_runs"]})

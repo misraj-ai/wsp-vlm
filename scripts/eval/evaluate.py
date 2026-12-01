@@ -45,12 +45,26 @@ try:
     if a.batch_size:
         cfg["protocol"]["batch_size"] = a.batch_size
     tasks = a.tasks or [t for t in spec["tasks"] if os.path.exists(os.path.join(a.data, f"{t}.jsonl"))]
+    if not tasks:
+        found = sorted(f for f in os.listdir(a.data) if f.endswith(".jsonl")) if os.path.isdir(a.data) else "folder not found"
+        raise SystemExit(f"no task data in {a.data}: the bundle's tasks are {list(spec['tasks'])}, so it looks for "
+                         f"{[t + '.jsonl' for t in spec['tasks']]}; the folder has {found}. Rename (or symlink) the file "
+                         "to <task>.jsonl, as for the practice data.")
     items = load_dir(a.data, tasks, a.max_per_task, allow_private=True)
     model, proc = model_io.load_model(cfg["model"])
     disc = model_io.discover(model, cfg["model"].get("discovery"))
     edits, rep = load_submission(sub, model, disc, cfg)
     apply_permanently(model, edits)
     print(f"{info.get('run')}: {len(items)} private items over {tasks}; edit {rep}")
+    for t in tasks:                                       # show exactly what the model is asked, as frozen in the bundle
+        ex = next((it for it in items if it["task"] == t), None)
+        suf = spec["tasks"][t].get("prompt_suffix") or ""
+        print(f"[{t}] prompt_suffix from the bundle: {suf!r}" + ("  (none)" if not suf else ""))
+        if ex is not None:
+            print(f"[{t}] first prompt as sent: {model_io.item_prompt(ex, spec['tasks'])!r}")
+    if info.get("code_hash") and info["code_hash"] != bundle.code_hash():
+        print(f"WARNING: this machine's harness code ({bundle.code_hash()}) differs from the code that exported the bundle "
+              f"({info['code_hash']}). Copy the same wsp/ folder to both machines.")
     t0 = time.time()
     rows = run_items(model, proc, cfg, items)
 finally:
@@ -62,6 +76,7 @@ with open(os.path.join(a.out, "items.jsonl"), "w", encoding="utf-8") as f:
 data_hash = hashlib.sha256(json.dumps(sorted((r["id"], r["reference"]) for r in items)).encode()).hexdigest()[:16]
 summary = {"run_info": info, "edit": rep, "tasks_evaluated": tasks, "trained_on": spec["experiment"]["tasks"],
            "n_items": len(rows), "data_hash": data_hash, "seconds": round(time.time() - t0, 1),
-           "model": spec["model"], "protocol": cfg["protocol"], "summary": summarize(rows, spec["tasks"])}
+           "model": spec["model"], "protocol": cfg["protocol"], "tasks": spec["tasks"], "grading": spec["grading"],
+           "eval_code_hash": bundle.code_hash(), "summary": summarize(rows, spec["tasks"])}
 json.dump(summary, open(os.path.join(a.out, "summary.json"), "w"), indent=1, ensure_ascii=False)
 print(json.dumps(summary["summary"], indent=1, ensure_ascii=False))

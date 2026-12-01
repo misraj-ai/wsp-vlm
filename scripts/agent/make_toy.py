@@ -97,6 +97,58 @@ def build_qwen35(out):
     return d
 
 
+def build_qwen25vl(out):
+    """Tiny Qwen2.5-VL (the Baseer architecture): windowed-attention vision tower, MLP merger, tied output head,
+    M-RoPE. Needs torchvision."""
+    import transformers as tf
+    from transformers.models.qwen2_vl.video_processing_qwen2_vl import Qwen2VLVideoProcessor
+
+    specials = ["<unk>", "<|endoftext|>", "<|im_start|>", "<|im_end|>", "<|vision_start|>", "<|vision_end|>",
+                "<|image_pad|>", "<|video_pad|>", "<|vision_pad|>"]
+    tok = Tokenizer(models.BPE(unk_token="<unk>"))
+    tok.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
+    tok.decoder = decoders.ByteLevel()
+    tok.train_from_iterator(["abc def <table><tr><th>A</th></tr></table> " + AR + " 0123456789 user assistant\n"] * 5,
+                            trainers.BpeTrainer(vocab_size=500, special_tokens=specials,
+                                                initial_alphabet=pre_tokenizers.ByteLevel.alphabet()))
+    ft = PreTrainedTokenizerFast(tokenizer_object=tok, unk_token="<unk>", eos_token="<|im_end|>", pad_token="<|endoftext|>")
+    tmpl = ("{% for m in messages %}<|im_start|>{{ m['role'] }}\n{% if m['content'] is string %}{{ m['content'] }}{% else %}"
+            "{% for c in m['content'] %}{% if c['type']=='image' %}<|vision_start|><|image_pad|><|vision_end|>{% else %}"
+            "{{ c['text'] }}{% endif %}{% endfor %}{% endif %}<|im_end|>\n{% endfor %}"
+            "{% if add_generation_prompt %}<|im_start|>assistant\n{% endif %}")
+    ft.chat_template = tmpl
+    ip = tf.Qwen2VLImageProcessor(min_pixels=28 * 28, max_pixels=56 * 56, patch_size=14, merge_size=2, temporal_patch_size=2)
+    vp = Qwen2VLVideoProcessor(patch_size=14, merge_size=2, temporal_patch_size=2)
+    proc = tf.Qwen2_5_VLProcessor(image_processor=ip, tokenizer=ft, video_processor=vp, chat_template=tmpl)
+    cfg = tf.AutoConfig.for_model("qwen2_5_vl")
+    tc, vc = cfg.text_config, cfg.vision_config
+    for k, v in dict(hidden_size=64, intermediate_size=128, num_hidden_layers=2, num_attention_heads=2, num_key_value_heads=1,
+                     vocab_size=len(ft), eos_token_id=ft.eos_token_id, pad_token_id=ft.pad_token_id,
+                     tie_word_embeddings=True).items():
+        setattr(tc, k, v)
+    if getattr(tc, "layer_types", None):
+        tc.layer_types = ["full_attention", "full_attention"]
+    rp = dict(getattr(tc, "rope_parameters", None) or {"rope_type": "default", "rope_theta": 1000000.0})
+    rp["mrope_section"] = [4, 6, 6]                                  # head_dim 32 -> 16 rotary pairs
+    tc.rope_parameters = rp
+    for k, v in dict(hidden_size=32, intermediate_size=64, depth=2, num_heads=2, out_hidden_size=64, patch_size=14,
+                     spatial_merge_size=2, temporal_patch_size=2, window_size=56, fullatt_block_indexes=[1]).items():
+        setattr(vc, k, v)
+    for k, t in (("image_token_id", "<|image_pad|>"), ("video_token_id", "<|video_pad|>"),
+                 ("vision_start_token_id", "<|vision_start|>"), ("vision_end_token_id", "<|vision_end|>")):
+        setattr(cfg, k, ft.convert_tokens_to_ids(t))
+        setattr(tc, k, ft.convert_tokens_to_ids(t))
+    cfg.eos_token_id = ft.eos_token_id
+    cfg.tie_word_embeddings = True
+    torch.manual_seed(0)
+    m = tf.Qwen2_5_VLForConditionalGeneration(cfg)
+    m.generation_config.eos_token_id, m.generation_config.pad_token_id = ft.eos_token_id, ft.pad_token_id
+    d = os.path.join(out, "model")
+    m.save_pretrained(d)
+    proc.save_pretrained(d)
+    return d
+
+
 def build_smolvlm(out):
     """Tiny SmolVLM (SigLIP-style vision tower -> pixel-shuffle connector -> Llama-style LM) with the real
     SmolVLMProcessor, image splitting on. Needs num2words."""
@@ -187,9 +239,10 @@ def build_data(out, n_public=24, n_private=16):
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default="toy")
-    ap.add_argument("--arch", choices=["llava", "qwen35", "smolvlm"], default="llava")
+    ap.add_argument("--arch", choices=["llava", "qwen35", "qwen25vl", "smolvlm"], default="llava")
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
-    print("model:", {"llava": build_model, "qwen35": build_qwen35, "smolvlm": build_smolvlm}[a.arch](a.out))
+    print("model:", {"llava": build_model, "qwen35": build_qwen35, "qwen25vl": build_qwen25vl,
+                     "smolvlm": build_smolvlm}[a.arch](a.out))
     build_data(a.out)
     print("data:", os.path.join(a.out, "data"))

@@ -1,0 +1,17 @@
+# Budget study for Baseer on Arabic financial tables (agent only):
+#   python scripts/agent/make_runs.py --matrix configs/examples/baseer_table/matrix.yaml --private /secure/private_table
+# [0.8B] every budget uses the same effort, data split and practice data; only passes and the seed vary.
+experiments: [table]
+seeds: [1, 2, 3]
+conditions:
+  - {name: claude_b10, kind: agent, passes: 10}
+  - {name: claude_b30, kind: agent, passes: 30}
+  - {name: claude_b50, kind: agent, passes: 50}
+  - {name: diffmeans_b30, kind: diffmeans, passes: 30}   # scripted baseline, same budget
+  - {name: random_b30,    kind: random,    passes: 30}   # matched random control
+runs_root: runs/baseer_table
+bundles_root: bundles/baseer_table
+results_root: results/baseer_table             # evaluation machine
+reports_root: reports/baseer_table
+configs_out: configs/examples/baseer_table/generated
+scripts_out: configs/examples/baseer_table

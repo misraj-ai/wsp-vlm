@@ -30,7 +30,28 @@ ap = argparse.ArgumentParser()
 ap.add_argument("--base", required=True)
 ap.add_argument("--edited", nargs="+", required=True)
 ap.add_argument("--out")
+ap.add_argument("--allow-spec-mismatch", action="store_true",
+                help="compare even if base and edited were evaluated with different prompts/protocol/grading")
 a = ap.parse_args()
+
+SAME = ("protocol", "tasks", "grading")
+
+
+def spec_mismatch(b, e):
+    """What differs between how the base and an edited bundle were evaluated (prompts, suffixes, decoding, grading)."""
+    out = []
+    for k in SAME:
+        if k not in b or k not in e:
+            out.append(f"{k} not recorded (results from an older evaluate.py: re-evaluate both)")
+            continue
+        bb, ee = b[k], e[k]       # protocol includes batch_size: with batching, outputs depend on it
+        if bb != ee:
+            keys = sorted(set(bb) | set(ee), key=str)
+            diff = [x for x in keys if bb.get(x) != ee.get(x)]
+            out.append(f"{k} differs: {diff}")
+    if (b.get("model") or {}).get("revision") != (e.get("model") or {}).get("revision"):
+        out.append("model revision differs")
+    return out
 
 B = load(a.base)
 lines = [f"# Paired comparison against {a.base}", ""]
@@ -40,6 +61,13 @@ for path in a.edited:
     E = load(path)
     if E["meta"].get("data_hash") != B["meta"].get("data_hash"):
         raise SystemExit(f"{path}: evaluated on different data than the base")
+    mm = spec_mismatch(B["meta"], E["meta"])
+    if mm and any("not recorded" not in m for m in mm) and not a.allow_spec_mismatch:
+        raise SystemExit(f"{path}: not evaluated like the base: {'; '.join(mm)}. Export the base and this bundle from the "
+                         "same config (re-export the base with --base after any prompt/protocol/grading change), then "
+                         "re-evaluate both.")
+    if mm:
+        print(f"WARNING {path}: {'; '.join(mm)}", file=sys.stderr)
     ei = {r["id"]: r for r in E["items"]}
     ri = E["meta"].get("run_info", {})
     lines += [f"## {path}", f"run: {ri.get('run')} | experiment: {(ri.get('experiment') or {}).get('name')} "

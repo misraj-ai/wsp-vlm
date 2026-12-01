@@ -1,0 +1,92 @@
+# Study: weight-space programming at 3.8B: Baseer (Qwen2.5-VL architecture) on Arabic financial tables.
+# Agent only (no human in the loop). Everything every run shares lives here; change values here, never per run
+# (except what matrix.yaml varies). Lessons from the 0.8B study are built in; see the comments marked [0.8B].
+
+weights_cache: cache/baseer_v3                # base weights exported once, shared read-only by all runs
+
+model:
+  path: /path/to/Baseer_v3                    # local folder: config.json, tokenizer, preprocessor_config.json, *.safetensors
+  revision: null                              # local folder: the bundle records the base weights' hashes instead
+  dtype: bfloat16
+  device: cuda
+  # Qwen2.5-VL turns a page into up to max_pixels / (28*28) image tokens. Cap it, and fix the value with the
+  # decode sweep before any agent run (it is frozen into every bundle).
+  processor_kwargs:
+    min_pixels: 200704                        # 256 * 28 * 28
+    max_pixels: 1003520                       # 1280 * 28 * 28  -> at most ~1280 image tokens per page
+  chat_template_kwargs: {}
+  discovery: {}
+
+protocol:                                     # fixed with decode_sweep.py BEFORE any agent run
+  max_new_tokens: 2048                        # check in the pilot: cut rate should be close to the loop rate
+  do_sample: false                            # [0.8B] greedy: ~10x more evidence per pass than sampling
+  repetition_penalty: 1.0
+  no_repeat_ngram_size: 0
+  image_max_side: null
+  batch_size: 1                               # [0.8B] batched bf16 outputs depended on batch composition
+  seed: 0
+  system_prompt: null
+
+tasks:
+  table:
+    description: "extracting tables from Arabic financial documents"
+    # Use the exact instruction Baseer was trained with for tables; the scorer reads HTML or markdown tables.
+    prompt: "<Baseer's table-extraction prompt>"
+    metric: table
+    arabic: true
+
+grading:
+  arabic_norm:
+    remove_diacritics: true
+    remove_tatweel: true
+    unify_alef: true
+    ya_maqsura: true
+    ta_marbuta: false
+    digits: western
+  loop: {tail_words: 200, ngram: 6, dup_threshold: 0.5}
+
+practice:
+  dir: data/public_table                      # table.jsonl + images; PUBLIC data only (the 1,000 training items)
+  dev_fraction: 0.5
+  reserve_fraction: 0.15                      # [0.8B] blind holdout: ~150 items the agent never sees, scored by the harness
+  blind_check: true                           #        after submission (replaces the human holdout guard)
+
+budget:
+  passes: 30                                  # matrix.yaml overrides this per condition (10 / 30 / 50)
+  python_runs: 300
+  max_turns: 400
+  max_failed_requests: 40
+  must_use_all_passes: true
+  explain_every_step: true
+
+limits:
+  gen_max_items: 64                           # [0.8B] 8 pairs per pass gave SE 0.03-0.13; aim for >= 32 pairs
+  gen_both_max_items: 32
+  tf_max_items: 64
+  tf_max_tokens_total: 200000                 # long pages + ~1,000 image tokens each
+  tf_max_capture_gb: 4.0                      # hidden size 2048: one layer of 200k tokens is ~0.8 GB in fp16
+  tf_max_attn_items: 8
+  kernel_timeout_s: 900
+
+editing:
+  allow_vision: true
+  allow_connector: true
+  frozen_patterns: []
+  refuse_rescale: true
+
+kernel:
+  sandbox: bwrap                              # required: the run refuses to start if the isolation check fails
+  allow_unsandboxed: false
+  proc: auto                                  # auto: fresh /proc if the host allows it, else none (Colab-like hosts)
+  mem_gb: 64                                  # 7.6 GB of weights + the agent's own arrays
+  threads: 8
+  must_not_see: []                            # extra host paths the check must find invisible (e.g. a data root)
+
+agent:
+  backend: anthropic
+  model: claude-opus-5-5
+  max_tokens: 64000
+  extra:
+    extra_body:
+      output_config: {effort: xhigh}          # [0.8B] the same effort for every budget and seed
+  handoff_every_turns: 40

@@ -25,7 +25,7 @@ def reply(turn, last, st):
     if turn == 4:
         assert "FAILED, not counted" in last, last[:500]
         return E + "Generate with the original model on DEV.\n```forward\n" \
-                   '{"type": "generate", "model": "original", "split": "dev", "n": 16, "seed": 1}\n```'
+                   '{"type": "generate", "model": "original", "split": "dev", "n": 16}\n```'
     if turn == 5:
         st["gen"] = _k(last)
         assert "pass 1 of" in last
@@ -53,14 +53,14 @@ def reply(turn, last, st):
     if turn == 8:
         assert "refused:" in last and "frozen" in last and "multiplies the whole tensor" in last, last
         return E + "Compare original and edited on DEV.\n```forward\n" \
-                   '{"type": "generate", "model": "both", "split": "dev", "n": 8, "seed": 2}\n```'
+                   '{"type": "generate", "model": "both", "split": "dev", "n": 8}\n```'
     if turn == 9:
         assert "[paired, edited - original]" in last, last
         return "FINAL ANSWER too early on purpose."
     if turn == 10:
         assert "Not yet" in last
         return E + "Confirm on HOLDOUT.\n```forward\n" \
-                   '{"type": "generate", "model": "both", "split": "holdout", "n": 8, "seed": 3}\n```'
+                   '{"type": "generate", "model": "both", "split": "holdout", "n": 8}\n```'
     if turn == 11:
         return E + "Edited model on tables only.\n```forward\n" \
                    '{"type": "generate", "model": "edited", "task": "table", "n": 4}\n```'

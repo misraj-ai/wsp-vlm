@@ -1,0 +1,3 @@
+# Experiment: the agent works on Arabic financial tables only.
+base: ../base.yaml
+experiment: {name: table, tasks: [table]}

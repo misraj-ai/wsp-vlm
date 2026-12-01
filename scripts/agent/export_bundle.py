@@ -40,6 +40,9 @@ else:
             "turns": st["turn"], "python_runs": st["python_runs"], "failed_requests": st["failed"],
             "agent": {k: cfg["agent"].get(k) for k in ("backend", "model")},
             "sandbox": cfg["kernel"].get("sandbox"),
+            "sandbox_check": st.get("sandbox"),     # {variant, checked_paths, ok} from the kernel's start-up check
+            "blind_check": (json.load(open(os.path.join(sub, "blind_check.json")))
+                            if os.path.exists(os.path.join(sub, "blind_check.json")) else None),
             "submission": json.load(open(os.path.join(sub, "submission.json")))}
 p = bundle.export(a.out, cfg, sub, info)
 print(f"bundle written: {p}")

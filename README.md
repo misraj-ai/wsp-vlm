@@ -116,6 +116,41 @@ it. It is told that the model's other tasks are also tested.
 Before spending any budget, `scripts/agent/inspect_model.py --config <experiment config> --n 4` prints what the harness
 found in the model and how it answers a few practice images.
 
+## Baseer (Qwen2.5-VL, 3.8B) on Arabic financial tables
+
+Configs: `configs/examples/baseer_table/` (base, experiment, budget matrix, decode sweep).
+
+1. **Model folder.** It must contain `preprocessor_config.json`. Copy it from the Baseer training output or from
+   `Qwen/Qwen2.5-VL-3B-Instruct`; without it the processor cannot load. Set `model.path`, and put Baseer's table
+   prompt in `tasks.table.prompt`.
+2. **Pilot and sweep.** Run them before any agent run (`pilot.py`, `decode_sweep.py --grid .../sweep.yaml`) to fix:
+   - `max_pixels` (image tokens per page);
+   - `max_new_tokens`: the cut rate should be close to the loop rate;
+   - the prompt.
+3. **Sandbox.** It is required: `kernel.sandbox: bwrap`, with no unsandboxed fallback. On hosts that cannot mount a
+   fresh `/proc` (Colab), the kernel runs without `/proc`; set `kernel.proc: auto`. At every kernel start an isolation
+   check must find these invisible, or the run refuses to start:
+   - home and the Hugging Face cache;
+   - the harness checkout and other runs;
+   - API-key variables;
+   - the network.
+
+   The result is stored in the bundle (`run_info.sandbox_check`).
+4. **Blind holdout.** `practice.reserve_fraction: 0.15` holds back about 150 practice items. They are not in
+   `practice.json`, their images are not mounted, and the forward tool refuses their ids. After the agent submits, the
+   harness scores original against edited on them once (`submission/blind_check.json`, `run_info.blind_check`).
+5. **Agent tools added for this study:**
+   - `decode`, `encode` and `token_str` in the kernel;
+   - forward requests read from a file (`{"file": "req.json"}`);
+   - a cap on captured activations per pass (`limits.tf_max_capture_gb`).
+
+   Checking an edit on its own outputs (`"target_from": "gen_<k>_edited"`) was already supported.
+6. **The harness picks the items** (`forward.item_choice: harness`, now the default).
+   - Generation passes take only `task`, `split` and `n`. The harness draws the items with a secret seed kept outside
+     the kernel's view, and requests with `ids` or `seed` are refused (not counted).
+   - Teacher-forced reads may name dev items only, so holdout items are reached only through random generation draws.
+   - The drawn ids are in each result. Set `item_choice: agent` to restore the 0.8B behaviour.
+
 ## Data format
 
 One JSONL file per task (`<task>.jsonl`), the same format for public and private data:

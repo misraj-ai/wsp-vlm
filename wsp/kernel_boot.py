@@ -138,9 +138,39 @@ def load_fwd(k, model="original"):
     return out
 
 
+_TOK = None
+
+
+def _tok():
+    global _TOK
+    if _TOK is None:
+        from tokenizers import Tokenizer
+        p = os.path.join(META, "tokenizer.json")
+        if not os.path.exists(p):
+            raise RuntimeError("no tokenizer.json was exported for this model")
+        _TOK = Tokenizer.from_file(p)
+    return _TOK
+
+
+def decode(ids):
+    """Text of a list of token ids (special tokens kept)."""
+    return _tok().decode([int(i) for i in ids], skip_special_tokens=False)
+
+
+def token_str(i):
+    """The vocabulary entry of one token id (byte-level form, e.g. 'Ġthe')."""
+    return _tok().id_to_token(int(i))
+
+
+def encode(text):
+    """Token ids of a text, without special tokens (the chat template adds its own)."""
+    return _tok().encode(text, add_special_tokens=False).ids
+
+
 NS = {k: v for k, v in globals().items() if k in (
     "np", "torch", "json", "os", "math", "re", "Image", "MODEL", "WORK", "list_params", "W", "W_current",
-    "save_edit", "remove_edit", "clear_edits", "edits", "practice", "load_image", "load_gen", "load_fwd")}
+    "save_edit", "remove_edit", "clear_edits", "edits", "practice", "load_image", "load_gen", "load_fwd",
+    "decode", "encode", "token_str")}
 NS["__name__"] = "__agent__"
 os.chdir(WORK)
 

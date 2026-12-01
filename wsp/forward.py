@@ -226,7 +226,8 @@ class ForwardServer:
         for name in names:
             d = os.path.join(self.work, f"fwd_{k}", name)
             os.makedirs(d, exist_ok=True)
-            buf, offs, meta_items, total = {}, {}, [], 0
+            buf, offs, meta_items, total, nbytes = {}, {}, [], 0, 0
+            cap_bytes = float(self.lim.get("tf_max_capture_gb", 4.0)) * 1e9
             with self.swap.applied(edits if name == "edited" else None):
                 for (it, target), s in zip(pairs, specs):
                     prompt = s.get("prompt") or model_io.item_prompt(it, self.tasks)
@@ -243,8 +244,13 @@ class ForwardServer:
                     for key, t in r["acts"].items():
                         arrays["act." + key] = t
                     for key, t in arrays.items():
-                        buf.setdefault(key, []).append(t.numpy().astype(np.float16 if t.is_floating_point() and key.startswith("act.") else
-                                                                         (np.float32 if t.is_floating_point() else np.int64)))
+                        a = t.numpy().astype(np.float16 if t.is_floating_point() and key.startswith("act.") else
+                                             (np.float32 if t.is_floating_point() else np.int64))
+                        nbytes += a.nbytes
+                        if nbytes > cap_bytes:
+                            raise ValueError(f"the captured activations exceed {cap_bytes / 1e9:.1f} GB in this pass: capture fewer "
+                                             "layers, fewer positions (e.g. \"positions\": \"target\") or use \"reduce\": \"mean\"")
+                        buf.setdefault(key, []).append(a)
                         offs.setdefault(key, [0]).append(offs.get(key, [0])[-1] + int(t.shape[0]))
                     if r.get("attn"):
                         for L, a in r["attn"].items():

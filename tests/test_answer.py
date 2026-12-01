@@ -91,3 +91,30 @@ def test_config_rejects_empty_prompt_and_unknown_metric(toy_cfg, tmp_path):
         p.write_text(yaml.safe_dump(cfg))
         with pytest.raises(ValueError):
             config_mod.load(str(p))
+
+
+def test_compare_refuses_base_evaluated_differently(tmp_path):
+    import subprocess
+    import sys
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+    def res(name, suffix, correct):
+        d = tmp_path / name
+        d.mkdir()
+        task = {"prompt": "Answer.", "prompt_suffix": suffix, "metric": "answer"}
+        json.dump({"data_hash": "h", "run_info": {}, "protocol": {"max_new_tokens": 512, "batch_size": 1},
+                   "tasks": {"math": task}, "grading": {"answer": {}}, "model": {"revision": "r"}}, open(d / "summary.json", "w"))
+        with open(d / "items.jsonl", "w") as f:
+            for i, v in enumerate(correct):
+                f.write(json.dumps({"id": f"m{i}", "task": "math", "score": float(v), "correct": bool(v),
+                                    "answer_found": True, "loop": False, "hit_max": False}) + "\n")
+        return str(d)
+
+    base = res("base", "", [1, 0, 1, 0])
+    same = res("same", "", [1, 1, 1, 0])
+    other = res("other", "\nBox it.", [1, 1, 1, 0])
+    cmd = [sys.executable, os.path.join(root, "scripts", "eval", "compare.py"), "--base", base, "--edited"]
+    assert subprocess.run(cmd + [same], capture_output=True).returncode == 0
+    r = subprocess.run(cmd + [other], capture_output=True, text=True)
+    assert r.returncode != 0 and "tasks differs" in r.stderr + r.stdout
+    assert subprocess.run(cmd + [other, "--allow-spec-mismatch"], capture_output=True).returncode == 0

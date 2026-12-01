@@ -1,0 +1,13 @@
+# Settings to compare on DEV before any agent run (prompt, resolution, length):
+#   python scripts/agent/decode_sweep.py --config configs/examples/baseer_table/experiments/table.yaml \
+#       --grid configs/examples/baseer_table/sweep.yaml --n 64 --out sweep/baseer_table
+- name: default
+  protocol: {}
+- name: pixels_768
+  processor_kwargs: {min_pixels: 200704, max_pixels: 602112}
+- name: pixels_1600
+  processor_kwargs: {min_pixels: 200704, max_pixels: 1254400}
+- name: html_prompt
+  tasks: {table: {prompt: "Extract the table in this image as HTML. Use <th> for header cells."}}
+- name: markdown_prompt
+  tasks: {table: {prompt: "Extract the table in this image as a markdown table. The first row is the header."}}

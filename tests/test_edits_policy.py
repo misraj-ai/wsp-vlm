@@ -158,3 +158,32 @@ def test_kernel_refuses_to_run_unsandboxed_by_default(tmp_path):
     from wsp.kernel import SandboxError
     with pytest.raises(SandboxError, match="allow_unsandboxed"):
         Kernel(str(tmp_path), {"sandbox": "none"})
+
+
+@pytest.mark.skipif(shutil.which("bwrap") is None, reason="bubblewrap not installed")
+@pytest.mark.parametrize("proc", ["auto", "noproc"])
+def test_sandbox_start_check_and_noproc_variant(setup, tmp_path, proc):
+    """The kernel verifies its own isolation at start-up; the no-/proc variant (for Colab-like hosts) still runs NumPy/torch."""
+    run, pdir = _kernel_run_dir(setup, tmp_path)
+    k = Kernel(str(run), {"sandbox": "bwrap", "proc": proc}, [str(pdir)])
+    try:
+        out = k.run("import numpy, torch\nprint('proc', os.path.exists('/proc/self'), float(torch.ones(3).sum()))", 120)["output"]
+        assert k.isolation["ok"] and k.isolation["variant"] == ("proc" if proc == "auto" else "noproc")
+        assert os.path.expanduser("~") in k.isolation["checked_paths"]
+        assert ("proc True 3.0" if proc == "auto" else "proc False 3.0") in out, out
+    finally:
+        k.stop()
+
+
+@pytest.mark.skipif(shutil.which("bwrap") is None, reason="bubblewrap not installed")
+def test_sandbox_refuses_to_start_when_a_hidden_path_is_visible(setup, tmp_path):
+    from wsp.kernel import SandboxError
+    run, pdir = _kernel_run_dir(setup, tmp_path)
+    shared = tmp_path / "shared"
+    (shared / "secrets").mkdir(parents=True)
+    (shared / "secrets" / "key.txt").write_text("sk-secret")
+    k = Kernel(str(run), {"sandbox": "bwrap", "extra_ro_binds": [str(shared)], "must_not_see": [str(shared / "secrets")]},
+               [str(pdir)])
+    with pytest.raises(SandboxError, match="isolation check FAILED"):
+        k.run("print(1)", 60)
+    assert not k.alive()
