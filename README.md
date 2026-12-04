@@ -136,6 +136,17 @@ Configs: `configs/examples/baseer_table/` (base, experiment, budget matrix, deco
    - the network.
 
    The result is stored in the bundle (`run_info.sandbox_check`).
+   On containers where bwrap cannot create namespaces (`apparmor_restrict_unprivileged_userns=1`), use
+   `kernel.sandbox: uid` and run the agent as root. In this mode:
+   - The kernel runs as an unprivileged user (`wspkernel`, created automatically). It can read only this run's
+     `meta/`, `images/`, weights and a copy of the harness package, and write only `work/`.
+   - Everything else on the check list becomes root-only (mode 0700): home, Hugging Face caches, the base
+     checkpoint folder, practice data, the harness checkout, other runs, and this run's `harness/`, `requests/`
+     and `turns/` folders.
+   - The network is cut with iptables when the container allows it. If it doesn't, the run refuses to start
+     unless `kernel.allow_network: true`, which is recorded in the bundle.
+   - API keys must be passed only as environment variables: the check also refuses to start if a key appears
+     on any visible command line.
 4. **Blind holdout.** `practice.reserve_fraction: 0.15` holds back about 150 practice items. They are not in
    `practice.json`, their images are not mounted, and the forward tool refuses their ids. After the agent submits, the
    harness scores original against edited on them once (`submission/blind_check.json`, `run_info.blind_check`).

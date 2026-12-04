@@ -87,12 +87,14 @@ DEFAULTS = {
         "warn": [r"lstsq", r"pinv", r"linalg\.solve"],
     },
     "kernel": {
-        "sandbox": "bwrap",           # bwrap (default; required for real runs) | none (tests only)
+        "sandbox": "bwrap",           # bwrap (default) | uid (containers without namespaces; needs root) | none (tests only)
         "allow_unsandboxed": False,   # must be true to run with sandbox: none
         "mem_gb": 96,                 # address-space cap for the kernel process
         "threads": 8,
         "proc": "auto",               # auto | proc | noproc | noproc_devbind: how the sandbox provides /proc and /dev
         "must_not_see": [],           # extra host paths the start-up isolation check must find invisible
+        "uid_user": "wspkernel",      # sandbox: uid -- the unprivileged user the kernel runs as (created if missing)
+        "allow_network": False,       # sandbox: uid -- accept that the container cannot cut the kernel's network
         "extra_ro_binds": [],         # extra read-only paths the kernel needs (e.g. a Python env outside /usr)
         "python": None,               # interpreter for the kernel (default: this one)
     },

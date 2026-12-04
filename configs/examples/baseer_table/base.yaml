@@ -76,6 +76,10 @@ editing:
 
 kernel:
   sandbox: bwrap                              # required: the run refuses to start if the isolation check fails
+                                              # containers that block namespaces (Ubuntu 24.04 hosts): use uid instead,
+                                              # run the agent as root, and set allow_network: true only if iptables fails
+  uid_user: wspkernel
+  allow_network: false
   allow_unsandboxed: false
   proc: auto                                  # auto: fresh /proc if the host allows it, else none (Colab-like hosts)
   mem_gb: 64                                  # 7.6 GB of weights + the agent's own arrays

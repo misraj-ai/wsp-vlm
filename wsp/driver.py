@@ -70,6 +70,8 @@ def _jdump(path, obj):
 class Run:
     def __init__(self, cfg: dict, with_agent: bool = True):
         self.cfg = cfg
+        if (cfg.get("kernel") or {}).get("sandbox") == "uid":
+            os.umask(0o077)        # files the driver writes are owner-only unless the kernel opens them on purpose
         self.dir = os.path.abspath(cfg["run_dir"])
         for d in ("meta", "work", "turns", "requests", "logs"):
             os.makedirs(os.path.join(self.dir, d), exist_ok=True)
@@ -112,7 +114,8 @@ class Run:
                  "reference": r["reference"], "prompt": model_io.item_prompt(r, cfg["tasks"])} for r in self.items])
         self.store = store_for(os.path.join(self.work, "edit"), os.path.join(self.dir, "weights"), self.disc, cfg)
         self.server = ForwardServer(cfg, self.model, self.processor, self.disc, self.items, self.split_of, self.store, self.work)
-        self.kernel = Kernel(self.dir, cfg["kernel"], [os.path.join(self.dir, "images")])
+        hide = [cfg["practice"]["dir"]] + ([cfg["model"]["path"]] if os.path.isdir(str(cfg["model"]["path"])) else [])
+        self.kernel = Kernel(self.dir, cfg["kernel"], [os.path.join(self.dir, "images")], hide=hide)
         self.agent = agents_mod.make(cfg["agent"]) if with_agent else None
         self.state_path = os.path.join(self.dir, "state.json")
         self.conv_path = os.path.join(self.dir, "conversation.json")
@@ -388,6 +391,7 @@ class Run:
         else:
             res = self.server.handle({x: v for x, v in req.items() if x != "_from_file"}, k)
         _jdump(os.path.join(self.dir, "requests", f"fwd_{k}.done.json"), res)
+        self.kernel.share_work()
         if res.get("ok"):
             self.state["passes"] += 1
         else:
